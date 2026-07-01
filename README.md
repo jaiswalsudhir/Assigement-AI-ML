@@ -67,12 +67,9 @@ The explanation step auto-detects whichever API key is set. Set **one** before r
 
 | Provider | Get a key | Env var | Notes |
 |---|---|---|---|
-| Groq | https://console.groq.com | `GROQ_API_KEY` | free, no credit card; model `llama-3.3-70b-versatile` |
-| Google Gemini | https://aistudio.google.com/apikey | `GEMINI_API_KEY` | free tier; model `gemini-2.5-flash` |
 | Anthropic | https://console.anthropic.com | `ANTHROPIC_API_KEY` | small starting credit; model `claude-sonnet-4-6` |
 
 ```bash
-export GROQ_API_KEY=gsk_...        # or GEMINI_API_KEY=...  (set in the SAME shell as jupyter)
 jupyter nbconvert --to notebook --execute --inplace claim_denial_analysis.ipynb
 ```
 
