@@ -1,0 +1,12 @@
+Metadata-Version: 2.1
+Name: claim-denial
+Version: 1.0.0
+Summary: Insurance claim denial risk prediction pipeline
+Home-page: UNKNOWN
+License: UNKNOWN
+Platform: UNKNOWN
+Requires-Python: >=3.9
+Provides-Extra: llm
+
+UNKNOWN
+

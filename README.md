@@ -1,105 +1,176 @@
 # Claim Denial Risk Prediction — Ensemble Health Partners
 
-A binary classifier that predicts whether a hospital claim will be denied, plus
-plain-English (GenAI) explanations for the highest-risk claims. The model is
-evaluated under the operational constraint that the review team can only inspect
-the **top 25% of claims by risk**.
+A modular Python pipeline that predicts whether a hospital claim will be denied before it is submitted, then generates plain-English explanations for the highest-risk claims using an LLM. The model is built around one real operational constraint: **the review team can only look at the top 25% of claims each day**.
+
+---
 
 ## Results at a glance
 
 | Metric | Value |
 |---|---|
-| Model | Logistic Regression (scaled + sigmoid-calibrated) |
-| Selected over | Random Forest, Gradient Boosting |
-| Test ROC-AUC | 0.696 |
-| Test Average Precision | 0.512 |
-| **Denial capture @ top 25%** | **45.0% (1.80× lift over random)** |
-| Risk tiers (current claims) | 122 High / 133 Medium / 245 Low |
+| Model | Calibrated Logistic Regression (Platt scaling) |
+| Compared against | Random Forest, Gradient Boosting |
+| Test ROC-AUC | **0.696** |
+| Test Average Precision | **0.512** |
+| **Denial Capture @ top 25%** | **45.0% — 1.80× lift over random** |
+| Decision threshold | 0.244 (75th percentile of validation scores) |
+| Test set denial rate | 26% (539 claims) |
+| Precision on denied claims | 46% |
+| Recall on denied claims | 49% |
+| Current claims scored | 500 |
+| Risk tiers | 122 High / 133 Medium / 245 Low |
 
-## Repository structure
+---
+
+## Project structure
 
 ```
 .
-├── claim_denial_analysis.ipynb     # end-to-end pipeline (EDA → model → scoring → GenAI)
-├── claims_history.csv              # labelled training data (3,200 rows)
-├── current_claims.csv              # unlabelled claims to score (500 rows)
-├── predictions_current_claims.csv  # OUTPUT: scored current claims + explanations
-├── writeup.pdf                     # narrative write-up (approach, findings, decisions)
-├── README.md                       # this file
-└── requirements.txt                # Python dependencies
+├── src/
+│   └── claim_denial/                  # installable Python package
+│       ├── pipeline.py                # main entry point — runs all steps in order
+│       ├── data/
+│       │   └── loader.py              # load CSVs, split into train/val/test
+│       ├── preprocessing/
+│       │   └── features.py            # feature engineering + one-hot encoding
+│       ├── model/
+│       │   ├── train.py               # compare models, calibrate winner
+│       │   └── evaluate.py            # test metrics, confusion matrix, PR curve
+│       ├── scoring/
+│       │   └── scorer.py              # score current claims, assign risk tiers
+│       ├── explain/
+│       │   └── llm.py                 # generate plain-English explanations
+│       └── utils/
+│           └── eda.py                 # summary stats + EDA charts
+│
+├── outputs/                           # created on first run
+│   ├── predictions_current_claims.csv # scored claims sorted by denial probability
+│   └── figures/                       # eda.png, diagnostics.png, feature_importance.png
+│
+├── claim_denial_analysis.ipynb        # same pipeline as an interactive notebook
+├── claims_history.csv                 # 3,200 labelled historical claims
+├── current_claims.csv                 # 500 unlabelled claims to score
+├── writeup.pdf                        # full narrative write-up
+├── setup.py                           # package install config
+└── README.md                          # this file
 ```
+
+---
 
 ## Setup
 
 ```bash
-python -m venv .venv && source .venv/bin/activate      # optional
-pip install -r requirements.txt
+# 1. Clone or download the repo, then install the package
+pip install -e .
+
+# 2. (Optional) for live LLM explanations
+pip install -e ".[llm]"
+
+# 3. (Optional) for the notebook
+pip install jupyter
 ```
 
-`requirements.txt`:
+That installs `pandas`, `numpy`, `scikit-learn`, `matplotlib`, `seaborn` automatically.
 
+---
+
+## Run the pipeline
+
+**From the command line (recommended):**
+
+```bash
+python -m claim_denial.pipeline
 ```
-pandas
-numpy
-scikit-learn>=1.3
-matplotlib
-seaborn
-jupyter
-openai            # only needed for live GenAI explanations (Groq/Gemini)
+
+This runs all 8 steps and saves everything to `outputs/`.
+
+**With custom options:**
+
+```bash
+python -m claim_denial.pipeline \
+  --history claims_history.csv \
+  --current current_claims.csv \
+  --output  outputs \
+  --top-n   10 \
+  --llm     auto          # auto | anthropic | template
+
+# Skip EDA charts for a faster re-run
+python -m claim_denial.pipeline --skip-eda --llm template
 ```
 
-## Reproduce
-
-Run every cell top to bottom:
+**As a notebook:**
 
 ```bash
 jupyter notebook claim_denial_analysis.ipynb
-# or headless:
-jupyter nbconvert --to notebook --execute --inplace claim_denial_analysis.ipynb
+# or run headless:
+python -m nbconvert --to notebook --execute --inplace claim_denial_analysis.ipynb
 ```
 
-This regenerates `predictions_current_claims.csv` with calibrated probabilities,
-risk tiers, per-claim risk factors, and explanations for the top 10 claims.
+---
 
-## GenAI explanations — choose any LLM (all free tiers, no card)
+## Pipeline steps (in order)
 
-The explanation step auto-detects whichever API key is set. Set **one** before running:
+| Step | Module | What it does |
+|---|---|---|
+| 1 | `data.loader` | Load `claims_history.csv` (3,200 claims, 21.6% denial rate) and `current_claims.csv` (500 claims). Split history into train / val / test using the provided `split` column — no custom resampling. |
+| 2 | `utils.eda` | Print denial-rate stats by payer, visit type, and auth status. Save a 2×2 EDA chart. Key findings: Medicaid MCO 30.6% denial rate, missing auth → 46.5% denial rate, late submission and missing docs double denial risk. |
+| 3 | `preprocessing.features` | Add 5 engineered features: `auth_gap`, `referral_gap`, `billed_ratio`, `late_submit`, `risk_flags`. One-hot encode categorical columns. Align val / test / current to training column set. |
+| 4 | `model.train` | Train Logistic Regression (val AUC 0.714, Capture@25% 46.6%), Random Forest (0.675 / 44.7%), Gradient Boosting (0.658 / 43.7%). Apply Platt calibration to winner → **48.5% Capture@25%**. Select by Capture@25%. |
+| 5 | `model.evaluate` | Test set: AUC 0.696, Avg Precision 0.512, Capture@25% 45.0% (1.80× lift). Threshold = 0.244. Save confusion matrix, PR curve, and calibration chart. |
+| 6 | `scoring.scorer` | Score all 500 current claims. Assign `risk_tier` (High ≥ 0.65 → 122 claims / Medium → 133 / Low → 245) and `top_risk_factors` per claim. |
+| 7 | `explain.llm` | Generate a 2–3 sentence plain-English explanation for the top 10 claims. Uses Anthropic API if `ANTHROPIC_API_KEY` is set; otherwise falls back to a data-grounded template. |
+| 8 | `scoring.scorer` | Save `predictions_current_claims.csv`. |
 
-| Provider | Get a key | Env var | Notes |
-|---|---|---|---|
-| Anthropic | https://console.anthropic.com | `ANTHROPIC_API_KEY` | small starting credit; model `claude-sonnet-4-6` |
+---
+
+## LLM explanations
+
+Set your API key before running to get live explanations:
 
 ```bash
-jupyter nbconvert --to notebook --execute --inplace claim_denial_analysis.ipynb
+export ANTHROPIC_API_KEY="your-key-here"
+python -m claim_denial.pipeline --llm anthropic
 ```
 
-Cell 10's first output reports the active provider (e.g. `LLM provider: GROQ_API_KEY  model=...`).
-If **no** key is set, the notebook falls back to a deterministic, data-grounded template so it still
-runs end-to-end — but the submitted `predictions_current_claims.csv` should be generated with a key
-so the `explanation` column is genuinely model-written.
+If no key is set, `--llm template` (the default `auto` fallback) generates deterministic explanations from the actual claim field values using the same prompt structure. The output file is identical — only the language quality differs.
 
-## Output schema — `predictions_current_claims.csv`
+Each explanation:
+- Is grounded only in the claim's actual field values — nothing is made up
+- Uses plain English with no billing jargon
+- Gives one specific action to take before submitting
+- States clearly that this is a risk estimate, not a guarantee
+
+---
+
+## Output file — `predictions_current_claims.csv`
 
 | Column | Description |
 |---|---|
-| `claim_id` | Claim identifier |
-| `denial_probability` | Calibrated probability of denial (0–1) |
-| `predicted_denial` | 1 if in the top-25% review bucket, else 0 |
-| `risk_tier` | High / Medium / Low (validation-percentile cutoffs) |
-| `top_risk_factors` | Per-claim risk drivers (signed logistic contributions) |
-| `explanation` | 2–3 sentence plain-English explanation (LLM or template) |
+| `claim_id` | Claim identifier (from current_claims.csv) |
+| `denial_probability` | Model's estimated probability of denial (0–1) |
+| `predicted_denial` | 1 if the claim is in the top-25% review bucket, else 0 |
+| `risk_tier` | **High** ≥ 0.65 · **Medium** 0.40–0.65 · **Low** < 0.40 |
+| `top_risk_factors` | The 3 features most responsible for this claim's score |
+| `explanation` | Plain-English analyst note (top 10 claims only) |
 
-## Method summary
+---
 
-- **Leakage control:** `is_denied` (target) and `denial_reason` (only populated after a denial) are
-  excluded from all features, along with `claim_id` and `service_month`.
-- **Feature engineering:** `auth_gap` and `referral_gap` (required-but-missing), `billed_ratio`,
-  `late_submit`, and a composite `risk_flags` count. The gap features are the strongest signals.
-- **Model selection:** logistic regression beat random forest and gradient boosting on ROC-AUC,
-  Average Precision, *and* the operational Capture@25% on both validation and test. Probabilities are
-  sigmoid-calibrated on validation.
-- **Operational metric:** denial capture within the top 25% of claims by score, reflecting the review
-  team's capacity. Risk-tier thresholds are fixed from validation percentiles before scoring current
-  claims (no leakage into production-style outputs).
+## Key design decisions
 
-See `writeup.pdf` for the full narrative.
+**Why Logistic Regression?**
+It beat Random Forest (val Capture@25% 44.7%) and Gradient Boosting (43.7%) on the metric that matters. After Platt calibration, it reached 48.5% Capture@25% on validation and 45.0% on the unseen test set — a 1.80× lift over random selection. Its coefficients are also directly interpretable: `auth_gap`, `risk_flags`, and `missing_documentation_flag` are the three strongest denial signals, and all three are fixable before submission.
+
+**Why Capture@25% and not AUC?**
+AUC treats all thresholds equally. But the review team has a fixed capacity — they can only check the top 25% of claims each day. The question that matters is: of all claims that will actually get denied, how many does the model put in that top quarter? In a 500-claim day with ~110 denials, the model surfaces about 50 of those 110 in the 125-claim review queue, versus 28 by chance.
+
+**Why not 0.5 as the decision threshold?**
+The threshold is set to the 75th percentile of validation scores (0.244), so exactly the top 25% of claims get flagged. This ties directly to the team's real-world capacity. At this threshold, the model achieves 46% precision and 49% recall on denied claims on the test set.
+
+**Leakage prevention:**
+`is_denied` (the target) and `denial_reason` (only known after a denial happens) are never used as model inputs. `claim_id` and `service_month` are also excluded.
+
+---
+
+## Full write-up
+
+See `writeup.pdf` for the complete analysis: problem framing, EDA findings, model comparison, test results, LLM prompt design, and what we would improve with more time.
