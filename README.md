@@ -1,4 +1,4 @@
-# Claim Denial Risk Prediction — Ensemble Health Partners
+# Claim Denial Risk Prediction — Health Partners
 
 A modular Python pipeline that predicts whether a hospital claim will be denied before it is submitted, then generates plain-English explanations for the highest-risk claims using an LLM. The model is built around one real operational constraint: **the review team can only look at the top 25% of claims each day**.
 
